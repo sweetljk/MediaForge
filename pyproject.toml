@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mediaforge-desktop"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Local-first media and document conversion desktop application"
 requires-python = ">=3.12"
 license = "AGPL-3.0-only"
@@ -26,6 +26,9 @@ mediaforge = "mediaforge.app:main"
 [project.urls]
 Repository = "https://github.com/sweetljk/MediaForge"
 Issues = "https://github.com/sweetljk/MediaForge/issues"
+
+[tool.setuptools.dynamic]
+version = {attr = "mediaforge.__version__"}
 
 [tool.setuptools.packages.find]
 include = ["mediaforge*"]

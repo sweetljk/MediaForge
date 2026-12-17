@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from mediaforge import __version__
 import os
 from pathlib import Path
 import sys
@@ -25,7 +26,7 @@ def main(argv=None):
     from mediaforge.ui.theme import apply_theme
     from mediaforge.ui.window import MainWindow
     app = QApplication([sys.argv[0]])
-    app.setApplicationName("MediaForge"); app.setOrganizationName("MediaForge"); app.setApplicationVersion("0.1.0"); app.setStyle("Fusion"); app.setWindowIcon(app_icon()); app.setFont(QFont("Microsoft YaHei UI" if os.name == "nt" else "Noto Sans CJK SC", 10))
+    app.setApplicationName("MediaForge"); app.setOrganizationName("MediaForge"); app.setApplicationVersion(__version__); app.setStyle("Fusion"); app.setWindowIcon(app_icon()); app.setFont(QFont("Microsoft YaHei UI" if os.name == "nt" else "Noto Sans CJK SC", 10))
     settings = Settings.load()
     if args.theme: settings.theme = args.theme
     apply_theme(app, settings.theme)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
@@ -14,13 +15,25 @@ if TYPE_CHECKING:
     from mediaforge.services.tools import ToolRegistry
 
 
+def thumbnail(path, tools):
+    root = Path(tools.settings.temp_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=root, prefix="mf-thumb-") as folder:
+        output = Path(folder) / "preview.png"
+        run_process([tools.require("ffmpeg"), "-v", "error", "-nostdin",
+                     "-protocol_whitelist", "file,pipe", "-threads", "1", "-i", str(path),
+                     "-map", "0:V:0", "-frames:v", "1", "-vf",
+                     "scale=96:72:force_original_aspect_ratio=decrease", "-threads", "1", str(output)], timeout=12)
+        return output.read_bytes()
+
+
 def probe(path: Path, tools: ToolRegistry, context: ConversionContext | None = None) -> dict:
     """Read streams and container information; never resolves remote protocols."""
     path = Path(path).resolve()
     if not path.is_file():
         raise ConversionError(f"找不到媒体文件：{path.name}")
     args = [tools.require("ffprobe"), "-v", "error", "-protocol_whitelist", "file,pipe",
-            "-show_entries", "format=duration,size,format_name:stream=index,codec_type,codec_name,width,height,sample_rate,channels,duration:stream_disposition=attached_pic:stream_side_data=rotation",
+            "-show_entries", "format=duration,size,format_name:stream=index,codec_type,codec_name,width,height,sample_rate,channels,duration:stream_disposition=attached_pic:stream_side_data=rotation:stream_tags=language,title",
             "-of", "json", str(path)]
     try:
         if context is not None:

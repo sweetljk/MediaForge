@@ -1,4 +1,5 @@
 from pathlib import Path
+from mediaforge import __version__
 
 from PySide6.QtCore import QThreadPool, QTimer, Qt, QUrl, QSize
 from PySide6.QtGui import QDesktopServices
@@ -23,12 +24,15 @@ from mediaforge.ui.widgets import JobBridge, Worker, button, label
 class MainWindow(QMainWindow):
     def __init__(self, settings=None):
         super().__init__(); self.settings = settings or Settings.load()
-        self.setWindowTitle("MediaForge · 本地格式转换"); self.setWindowIcon(app_icon()); self.resize(1320, 920); self.setMinimumSize(1000, 700); self.setAcceptDrops(True)
+        self.setWindowTitle(f"MediaForge {__version__} · 本地格式转换"); self.setWindowIcon(app_icon()); self.setAcceptDrops(True)
+        screen = self.screen().availableGeometry()
+        self.setMinimumSize(760, 500)
+        self.resize(min(1320, screen.width() - 32), min(920, screen.height() - 65))
         self.tools = ToolRegistry(self.settings); self.history = HistoryStore(self.settings); self.manager = JobManager(self.settings, self.tools)
         self.pool = QThreadPool(self); self.pool.setMaxThreadCount(3); self.tool_results = {}; self.encoders = set(); self.file_cache = {}; self.detecting = False
         self.bridge = JobBridge(self); self.bridge.changed.connect(self.job_changed); self.manager.subscribe(self.bridge.changed.emit)
         central = QWidget(); central.setObjectName("main"); self.setCentralWidget(central); frame = QHBoxLayout(central); frame.setContentsMargins(0, 0, 0, 0); frame.setSpacing(0)
-        sidebar = QFrame(); sidebar.setObjectName("sidebar"); sidebar.setFixedWidth(215); side = QVBoxLayout(sidebar); side.setContentsMargins(16, 26, 16, 18); side.setSpacing(8)
+        sidebar = QFrame(); sidebar.setObjectName("sidebar"); self.sidebar = sidebar; sidebar.setFixedWidth(196); side = QVBoxLayout(sidebar); side.setContentsMargins(16, 26, 16, 18); side.setSpacing(8)
         brand_row = QHBoxLayout(); mark = label(""); mark.setPixmap(app_icon().pixmap(32, 32)); brand_row.addWidget(mark); brand_row.addWidget(label("MediaForge", "brand")); brand_row.addStretch(); side.addLayout(brand_row)
         subtitle = label("本地多媒体工作空间", "muted"); subtitle.setContentsMargins(3, 3, 0, 24); side.addWidget(subtitle)
         self.nav = {}; self.nav_group = QButtonGroup(self); self.nav_group.setExclusive(True)
@@ -36,7 +40,9 @@ class MainWindow(QMainWindow):
             if key == "tasks": side.addSpacing(18); side.addWidget(label("  工作空间", "muted"))
             if key == "settings": side.addStretch(1)
             btn = button(tr(title), key); btn.setObjectName("nav"); btn.setCheckable(True); btn.setMinimumHeight(44); btn.setIconSize(QSize(21, 21)); btn.clicked.connect(lambda _, k=key: self.navigate(k)); self.nav_group.addButton(btn); self.nav[key] = btn; side.addWidget(btn)
-        side.addSpacing(15); side.addWidget(label("●  本地处理 · 无文件上传", "status")); side.addWidget(label("VERSION 0.1.0", "muted")); frame.addWidget(sidebar)
+        side.addSpacing(15); side.addWidget(label("●  本地处理 · 无文件上传", "status")); side.addWidget(label(f"VERSION {__version__}", "muted")); sidebar_scroll = QScrollArea(); sidebar_scroll.setWidgetResizable(True); sidebar_scroll.setWidget(sidebar)
+        sidebar_scroll.setFrameShape(QFrame.Shape.NoFrame); sidebar_scroll.setFixedWidth(208)
+        sidebar_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff); frame.addWidget(sidebar_scroll)
         content = QWidget(); content_layout = QVBoxLayout(content); content_layout.setContentsMargins(28, 19, 28, 16); content_layout.setSpacing(17)
         top = QHBoxLayout(); self.breadcrumb = label("工作空间  /  首页", "muted"); top.addWidget(self.breadcrumb); top.addStretch(); self.engine_status = label("正在检测引擎…", "muted"); top.addWidget(self.engine_status)
         toggle = button("切换主题"); toggle.clicked.connect(self.toggle_theme); top.addWidget(toggle); content_layout.addLayout(top)
@@ -47,7 +53,13 @@ class MainWindow(QMainWindow):
             page = ConversionPage(category, self); self.conversion_pages[category] = page; page.queued.connect(self.refresh_queue); self.add_page(category, page)
         self.add_page("tasks", QueuePage(self)); self.add_page("history", QueuePage(self, history=True)); self.add_page("settings", SettingsPage(self))
         self.footer = label("就绪  ·  选择文件开始转换", "muted"); self.statusBar().addWidget(self.footer, 1)
-        self.statusBar().addPermanentWidget(label("源文件始终保留", "muted")); self.navigate("home"); home.refresh()
+        self.statusBar().addPermanentWidget(label("源文件始终保留", "muted")); self.changed_ids = set()
+        self.flush_timer = QTimer(self, interval=75, singleShot=True)
+        self.flush_timer.timeout.connect(self.flush_queue)
+        self.refresh_queue()
+        self.navigate("tasks" if self.manager.restored_count else "home")
+        if self.manager.restored_count:
+            self.statusBar().showMessage(f"已恢复 {self.manager.restored_count} 个任务。请检查后点击开始队列，转换将从头执行。", 15000)
         QTimer.singleShot(0, self.detect_tools)
 
     def add_page(self, key, widget):
@@ -58,17 +70,32 @@ class MainWindow(QMainWindow):
     def navigate(self, key):
         keys = [k for k, _ in NAV]
         self.stack.setCurrentIndex(keys.index(key)); self.nav[key].setChecked(True); self.current_page = key; self.breadcrumb.setText("工作空间  /  " + dict(NAV)[key])
-        if key in {"tasks", "history", "home"}: self.pages[key].refresh()
+        if key in {"history", "home"}: self.pages[key].refresh()
 
     def refresh_queue(self):
+        self.changed_ids.clear()
         self.pages["tasks"].refresh(); self.update_footer()
 
     def job_changed(self, job):
-        self.pages["tasks"].refresh(); self.update_footer()
-        if job.status in TERMINAL and self.current_page in {"home", "history"}: self.pages[self.current_page].refresh()
+        self.changed_ids.add(job.id)
+        if not self.flush_timer.isActive():
+            self.flush_timer.start()
+
+    def flush_queue(self):
+        changed = self.manager.snapshots(self.changed_ids)
+        self.changed_ids.clear()
+        page = self.pages["tasks"]
+        if any(job.id not in page.rows for job in changed):
+            self.refresh_queue()
+        elif changed:
+            page.update_jobs(changed)
+            self.update_footer()
+        if self.current_page in {"home", "history"} and any(j.status in TERMINAL for j in changed):
+            self.pages[self.current_page].refresh()
 
     def update_footer(self):
-        jobs = self.manager.jobs(); running = sum(j.status == "running" for j in jobs); pending = sum(j.status == "pending" for j in jobs); completed = sum(j.status == "completed" for j in jobs); failed = sum(j.status == "failed" for j in jobs)
+        page = self.pages["tasks"]; jobs = page.records
+        running, pending, completed, failed = (page.counts[k] for k in ("running", "pending", "completed", "failed"))
         self.footer.setText(f"处理中 {running}  ·  待处理 {pending}  ·  已完成 {completed}  ·  失败 {failed}" if jobs else "就绪  ·  选择文件开始转换")
         self.nav["tasks"].setText(f"转换任务  {running + pending}" if running + pending else "转换任务")
 
@@ -136,6 +163,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         if self.manager.active_count:
-            answer = QMessageBox.question(self, "仍有任务正在处理", "退出会取消正在处理的任务，并清理未完成的输出。确定退出？", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+            answer = QMessageBox.question(self, "仍有任务正在处理", "退出将停止转换并保存未完成任务，下次打开可从头重新执行。确定退出？", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
             if answer != QMessageBox.StandardButton.Yes: event.ignore(); return
+        self.pool.clear()
         self.manager.shutdown(wait=False); event.accept()

@@ -1,8 +1,9 @@
 from pathlib import Path
+from mediaforge import __version__
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit, QScrollArea, QSpinBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLineEdit, QMessageBox, QScrollArea, QSpinBox, QVBoxLayout, QWidget
 
 from mediaforge.services.tools import TOOL_META
 from mediaforge.ui.params import ParamsDialog
@@ -39,10 +40,21 @@ class SettingsPage(QWidget):
         for category, title in [("video", "视频"), ("audio", "音频"), ("image", "图片"), ("document", "文档"), ("pdf", "PDF")]:
             edit = button(title, category); edit.clicked.connect(lambda _, c=category: self.edit_defaults(c)); row.addWidget(edit)
         default_layout.addLayout(row); default_layout.addWidget(label("保存后应用到转换页面。已经加入队列的任务保留原有参数。", "muted", True)); layout.addWidget(defaults)
-        layout.addWidget(label("MediaForge 0.1.0  ·  本地处理，无遥测\n核心后端：FFmpeg / Pillow / LibreOffice / PyMuPDF / pypdf", "muted", True)); layout.addStretch()
+        about = button(f"关于 MediaForge  {__version__}")
+        about.clicked.connect(self.about)
+        layout.addWidget(about)
+        layout.addStretch()
         scroll.setWidget(content); outer.addWidget(scroll, 1)
         bottom = QHBoxLayout(); self.feedback = label("", "status"); bottom.addWidget(self.feedback, 1)
         save = button("保存并检测", "check", True); save.clicked.connect(self.save); bottom.addWidget(save); outer.addLayout(bottom)
+
+    def about(self):
+        QMessageBox.about(self, "关于 MediaForge",
+            f"<h2>MediaForge {__version__}</h2><p>本地多媒体与文档转换工具，无遥测。</p>"
+            "<p>基于 PySide6、FFmpeg、Pillow、LibreOffice、PyMuPDF 和 pypdf。</p>"
+            "<p>本软件按 GNU AGPL v3.0 授权，不提供担保。第三方组件保留各自许可。</p>"
+            '<a href="https://github.com/sweetljk/MediaForge">GitHub 项目与源码</a>　'
+            '<a href="https://github.com/sweetljk/MediaForge/blob/main/LICENSE">许可证全文</a>')
 
     def choose_tool(self, name):
         path, _ = QFileDialog.getOpenFileName(self, "选择可执行文件", self.paths[name].text(), "程序 (*.exe *.com);;所有文件 (*)")
@@ -73,6 +85,9 @@ class SettingsPage(QWidget):
         apply_theme(QApplication.instance(), settings.theme)
         for category, page in self.window.conversion_pages.items():
             page.output.setText(settings.output_dir); page.params = dict(settings.default_params.get(category, {})); page.param_label.setText("使用已保存的默认参数")
+            if category in {"video", "audio"}:
+                page.target_changed()
+        self.window.file_cache.clear()
         self.feedback.setText("设置已保存"); self.window.detect_tools()
 
     def update_tools(self, results):

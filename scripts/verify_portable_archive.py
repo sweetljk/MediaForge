@@ -3,12 +3,16 @@ from pathlib import Path
 import subprocess
 import sys
 import zipfile
+import hashlib
+from mediaforge import __version__
 
 
 def main():
     root = Path(__file__).resolve().parents[1]
-    archive = root / "release/MediaForge-0.1.0-windows-x64-portable.zip"
-    extracted = root / "artifacts/便携包 解压验收"
+    archive = root / f"release/MediaForge-{__version__}-windows-x64-portable.zip"
+    with archive.open("rb") as stream:
+        assert hashlib.file_digest(stream, "sha256").hexdigest() == archive.with_suffix(".zip.sha256").read_text().split()[0]
+    extracted = root / f"artifacts/便携包 解压验收 {__version__}"
     if extracted.exists():
         raise SystemExit("Extraction verification directory already exists; move it aside first.")
     with zipfile.ZipFile(archive) as bundle:
@@ -21,7 +25,7 @@ def main():
         bundle.extractall(extracted)
     subprocess.run([sys.executable, str(root / "scripts/verify_package.py"), "--portable",
                     "--executable", str(extracted / "MediaForge/MediaForge.exe"),
-                    "--area", str(root / "artifacts/portable-extracted-check")], cwd=root, check=True)
+                    "--area", str(root / f"artifacts/portable-extracted-check-{__version__}")], cwd=root, check=True)
     print("ZIP integrity, Unicode relocation, direct EXE startup and 6 real conversions passed.")
 
 

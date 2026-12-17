@@ -41,6 +41,8 @@ class Job:
     created_at: str = field(default_factory=now)
     started_at: str | None = None
     finished_at: str | None = None
+    input_bytes: int | None = None
+    output_bytes: int | None = None
 
     def __post_init__(self):
         self.inputs = [Path(p).resolve() for p in self.inputs]

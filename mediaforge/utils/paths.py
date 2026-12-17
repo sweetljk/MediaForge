@@ -15,7 +15,8 @@ def resolve_output(directory: Path, name: str, policy: str = "rename", *,
     if Path(name).name != name or name in {"", ".", ".."}:
         raise ConversionError("输出文件名无效。")
     candidate = directory / name
-    protected_paths = {Path(p).resolve() for p in protected}
+    # The manager passes a pre-resolved set for large queues and multi-page outputs.
+    protected_paths = protected if isinstance(protected, set) else {Path(p).resolve() for p in protected}
     reserved = reserved or set()
     exists = candidate.exists() or candidate in reserved
     is_source = candidate.resolve() in protected_paths

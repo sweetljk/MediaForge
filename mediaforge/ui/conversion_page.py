@@ -1,7 +1,9 @@
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, Signal, QSize
+from PySide6.QtGui import QPixmap, QIcon
+from mediaforge.converters.media import normalize_params, validate_batch
+from PySide6.QtWidgets import QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QVBoxLayout, QWidget
 
 from mediaforge.core.formats import FORMATS, classify_file
 from mediaforge.core.models import Job
@@ -26,6 +28,7 @@ class ConversionPage(QWidget):
         super().__init__(); self.category = category; self.window = window
         self.paths = []; self.overrides = {}; self.params = dict(window.settings.default_params.get(category, {}))
         self.pending_inspections = set()
+        self.row_map = {}
         self.inspection_workers = {}
         self.preflight_worker = None
         self.preflight_jobs = None
@@ -47,7 +50,10 @@ class ConversionPage(QWidget):
             down = button("下移"); down.clicked.connect(lambda: self.move_selected(1)); row.addWidget(down)
             outer.addLayout(row); self.operation.currentIndexChanged.connect(self.operation_changed)
         self.file_table = table(["文件名", "类型", "大小", "文件信息 / 参数"])
-        self.file_table.setColumnWidth(1, 80); self.file_table.setColumnWidth(2, 90); self.file_table.setColumnWidth(3, 280)
+        self.file_table.setIconSize(QSize(44, 34))
+        self.file_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.file_table.customContextMenuRequested.connect(self.file_menu)
+        self.file_table.setColumnWidth(1, 70); self.file_table.setColumnWidth(2, 90); self.file_table.setColumnWidth(3, 223)
         self.file_table.cellDoubleClicked.connect(lambda *_: self.edit_selected())
         outer.addWidget(self.file_table, 1)
         self.empty = label("将文件拖到这里，或点击「添加文件」开始\n所有文件都在本机处理，不会上传。", "muted", True)
@@ -70,6 +76,51 @@ class ConversionPage(QWidget):
         start = button("开始转换", "play", True); start.clicked.connect(lambda: self.enqueue(True)); bottom.addWidget(start)
         outer.addLayout(bottom)
         if category == "pdf": self.operation_changed()
+        if category in {"video", "audio"}:
+            self.target.currentIndexChanged.connect(self.target_changed)
+            self.target_changed()
+
+    def file_menu(self, point):
+        index = self.file_table.indexAt(point)
+        if not index.isValid():
+            return
+        if not self.file_table.selectionModel().isRowSelected(index.row()):
+            self.file_table.selectRow(index.row())
+        menu = QMenu(self)
+        menu.addAction("设置单个文件参数", self.edit_selected)
+        menu.addAction("打开所在目录", lambda: self.window.open_path(self.paths[index.row()].parent))
+        menu.addAction("从列表移除", self.remove_selected)
+        menu.exec(self.file_table.viewport().mapToGlobal(point))
+        menu.deleteLater()
+
+    def target_changed(self):
+        target = self.target.currentData()
+        if not target:
+            return
+        params = normalize_params(self.params, target)
+        overrides = {key: normalize_params(value, target) for key, value in self.overrides.items()}
+        if params != self.params or overrides != self.overrides:
+            self.param_label.setText("已调整不兼容的参数")
+        self.params, self.overrides = params, overrides
+
+    def tracks(self, paths):
+        if self.category not in {"audio", "video"} or not paths:
+            return None
+        groups = []
+        for path in paths:
+            info = self.window.file_cache.get(str(path), {})
+            if "streams" not in info:
+                return None
+            groups.append([s for s in info["streams"] if s["codec_type"] == "audio"])
+        if len(groups) == 1:
+            return groups[0]
+        return [{} for _ in range(min(map(len, groups)))]
+
+    def set_thumbnail(self, row, info):
+        if info and info.get("thumbnail"):
+            pixmap = QPixmap()
+            if pixmap.loadFromData(info["thumbnail"]):
+                self.file_table.item(row, 0).setIcon(QIcon(pixmap))
 
     def choose_files(self):
         filters = "所有支持的文件 (*)"
@@ -91,24 +142,36 @@ class ConversionPage(QWidget):
 
     def add_files(self, paths, silent=False):
         rejected = []
+        seen = set(self.paths)
         for raw in paths:
             path = Path(raw).resolve()
             if not path.is_file() or not self.accepts(path): rejected.append(path.name); continue
-            if path not in self.paths: self.paths.append(path)
+            if path not in seen:
+                seen.add(path)
+                self.paths.append(path)
         self.refresh_files()
         if rejected and not silent:
             self.window.show_message("未添加的文件", "下列文件不符合当前功能或无法读取：\n" + "\n".join(rejected[:12]))
 
     def refresh_files(self):
+        self.row_map = {str(path): row for row, path in enumerate(self.paths)}
         self.file_table.setRowCount(len(self.paths))
         for row, path in enumerate(self.paths):
             self.file_table.setItem(row, 0, cell(path.name, str(path)))
             self.file_table.setItem(row, 1, cell(path.suffix.upper().lstrip(".")))
-            try: size = size_text(path.stat().st_size)
-            except OSError: size = "不可读取"
+            try:
+                stat = path.stat()
+                size = size_text(stat.st_size)
+            except OSError:
+                stat = None
+                size = "不可读取"
             self.file_table.setItem(row, 2, cell(size))
             suffix = " · 单独参数" if str(path) in self.overrides else ""
             info = self.window.file_cache.get(str(path))
+            if info and (not stat or (stat.st_mtime_ns, stat.st_size) != (info.get("mtime"), info.get("size"))):
+                self.window.file_cache.pop(str(path), None)
+                info = None
+            self.set_thumbnail(row, info)
             self.file_table.setItem(row, 3, cell((info.get("summary", "") if info else "读取信息…") + suffix))
             if info is None and str(path) not in self.pending_inspections:
                 self.pending_inspections.add(str(path))
@@ -125,8 +188,12 @@ class ConversionPage(QWidget):
 
     def file_inspected(self, result):
         path, info = result; self.pending_inspections.discard(path); self.inspection_workers.pop(path, None); self.window.file_cache[path] = info
-        if Path(path) in self.paths:
-            row = self.paths.index(Path(path)); suffix = " · 单独参数" if path in self.overrides else ""
+        if len(self.window.file_cache) > 1000:
+            self.window.file_cache.pop(next(iter(self.window.file_cache)))
+        if path in self.row_map:
+            row = self.row_map[path]
+            self.set_thumbnail(row, info)
+            suffix = " · 单独参数" if path in self.overrides else ""
             self.file_table.setItem(row, 3, cell(info.get("summary", "已读取") + suffix))
 
     def update_document_targets(self):
@@ -160,7 +227,7 @@ class ConversionPage(QWidget):
         if directory: self.output.setText(directory)
 
     def edit_defaults(self):
-        dialog = ParamsDialog(self.category, self.params, self.window.encoders, self)
+        dialog = ParamsDialog(self.category, self.params, self.window.encoders, self, target=self.target.currentData(), tracks=self.tracks(self.paths))
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.params = dialog.values(); self.param_label.setText("已设置批量参数")
 
@@ -172,7 +239,10 @@ class ConversionPage(QWidget):
         if self.category == "pdf" and self.operation.currentData() in {"merge", "images_to_pdf"}:
             self.window.show_message("组合任务参数", "合并 PDF 和图片转 PDF 使用一组批量参数。请点击「批量参数」。"); return
         values = {**self.params, **self.overrides.get(str(path), {})}
-        dialog = ParamsDialog(self.category, values, self.window.encoders, self)
+        if self.category in {"audio", "video"} and str(path) in self.pending_inspections:
+            self.window.show_message("正在读取音轨", "请等文件信息读取完成后再设置单个文件参数。")
+            return
+        dialog = ParamsDialog(self.category, values, self.window.encoders, self, target=self.target.currentData(), tracks=self.tracks([path]))
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.overrides[str(path)] = dialog.values(); self.refresh_files()
 
@@ -206,8 +276,20 @@ class ConversionPage(QWidget):
         for inputs in groups:
             params = {**self.params, **(self.overrides.get(str(inputs[0]), {}) if len(inputs) == 1 else {})}
             if operation: params["operation"] = operation
+            params["overwrite"] = self.window.settings.overwrite
             if confirmed: params["overwrite_confirmed"] = True
             jobs.append(Job(self.category, inputs, target, Path(self.output.text().strip()), params))
+        if self.category in {"audio", "video"}:
+            cached = dict(self.window.file_cache)
+            self.setEnabled(False)
+            self.window.statusBar().showMessage("正在逐个检查音轨、编码和输出格式…")
+            self.preflight_jobs = (jobs, start)
+            worker = Worker(lambda: validate_batch(jobs, self.window.tools, cached))
+            self.preflight_worker = worker
+            worker.signals.result.connect(self.media_preflight_complete)
+            worker.signals.error.connect(self.preflight_error)
+            self.window.pool.start(worker)
+            return
         if self.category == "image":
             from mediaforge.converters.image import image_warnings
             self.setEnabled(False)
@@ -222,9 +304,21 @@ class ConversionPage(QWidget):
             return
         self.submit_jobs(jobs, start)
 
+    def media_preflight_complete(self, issues):
+        jobs, start = self.preflight_jobs
+        self.preflight_worker = self.preflight_jobs = None
+        self.setEnabled(True)
+        self.window.statusBar().clearMessage()
+        if issues:
+            self.window.show_message("请先调整转换参数", f"{len(issues)} 个文件未通过检查，本批次尚未提交。\n\n" +
+                                     "\n".join(issues[:10]) + ("\n仅显示前 10 项。" if len(issues) > 10 else ""))
+            return
+        self.submit_jobs(jobs, start)
+
     def preflight_error(self, error):
         self.preflight_worker = None; self.preflight_jobs = None
-        self.setEnabled(True); self.window.show_error("读取图片特性失败：" + error)
+        self.window.statusBar().clearMessage()
+        self.setEnabled(True); self.window.show_error("转换前检查失败：" + error)
 
     def image_preflight_complete(self, notices):
         jobs, start = self.preflight_jobs
@@ -240,8 +334,8 @@ class ConversionPage(QWidget):
 
     def submit_jobs(self, jobs, start):
         try:
-            for job in jobs: self.window.manager.add(job)
-            if start: self.window.manager.start()
+            self.window.manager.add_many(jobs)
+            if start: self.window.manager.start(j.id for j in jobs)
         except Exception as exc: self.window.show_error(str(exc)); return
         self.paths.clear(); self.overrides.clear(); self.refresh_files(); self.queued.emit()
         self.window.navigate("tasks"); self.window.statusBar().showMessage(f"已添加 {len(jobs)} 个转换任务", 5000)

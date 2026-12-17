@@ -44,6 +44,41 @@ MUXERS = {"mkv": "matroska", "m4v": "mp4", "m4a": "ipod", "aac": "adts"}
 TEXT_SUBTITLES = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
 
 
+def compatible(name, target, video):
+    if name in {"auto", "copy"} or not target:
+        return True
+    containers = VIDEO_CONTAINERS if video else AUDIO_CONTAINERS
+    return name in ENCODERS and ENCODERS[name][1] in containers.get(target, ())
+
+
+def normalize_params(params, target):
+    result = dict(params)
+    for key in ("video_codec", "audio_codec"):
+        if not compatible(result.get(key, "auto"), target, key == "video_codec"):
+            result[key] = "auto"
+            result["preset"] = "custom"
+    if target == "avi" and result.get("subtitles", "remove") != "remove":
+        result["subtitles"] = "remove"
+    if target == "opus" and result.get("sample_rate") not in (None, 0, 8000, 12000, 16000, 24000, 48000):
+        result["sample_rate"] = 0
+    return result
+
+
+def validate_batch(jobs, tools, cached):
+    issues = []
+    encoders = tools.encoders()
+    for job in jobs:
+        path = job.inputs[0]
+        try:
+            info = cached.get(str(path), {})
+            stat = path.stat()
+            data = info.get("probe") if (stat.st_size, stat.st_mtime_ns) == (info.get("size"), info.get("mtime")) else None
+            build_media_command(job, job.output_dir / "validation", data or probe(path, tools), encoders)
+        except (ConversionError, OSError, ValueError) as exc:
+            issues.append(f"{path.name} — {str(exc)[:240]}")
+    return issues
+
+
 def _number(params: dict, key: str, default: float = 0, maximum: float = 1e9) -> float:
     try:
         raw = params.get(key, default)

@@ -57,6 +57,10 @@ def apply_theme(app, mode: str):
     QTabWidget::pane { border: 1px solid %(border)s; border-radius: 8px; }
     QTabBar::tab { background: %(raised)s; padding: 10px 18px; }
     QTabBar::tab:selected { background: %(selection)s; }
+    QMenu { background: %(panel)s; border: 1px solid %(border)s; padding: 5px; }
+    QMenu::item { padding: 7px 18px; }
+    QMenu::item:selected { background: %(selection)s; }
+    QMenu::item:disabled { color: %(muted)s; }
     QStatusBar { background: %(sidebar)s; color: %(muted)s; border-top: 1px solid %(border)s; }
     QToolTip { background: %(panel)s; color: %(text)s; border: 1px solid %(border)s; padding: 6px; }
     """ % c)

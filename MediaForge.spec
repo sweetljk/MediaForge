@@ -2,6 +2,22 @@
 from PyInstaller.utils.hooks import collect_data_files
 import os
 import sys
+from pathlib import Path
+import runpy
+win_version = None
+if sys.platform == 'win32':
+    from PyInstaller.utils.win32.versioninfo import VSVersionInfo, FixedFileInfo, StringFileInfo, StringTable, StringStruct, VarFileInfo, VarStruct
+    version = runpy.run_path(str(Path(SPECPATH) / "mediaforge/__init__.py"))["__version__"]
+    parts = tuple(int(n) for n in version.split(".")) + (0,)
+    win_version = VSVersionInfo(
+        ffi=FixedFileInfo(filevers=parts, prodvers=parts, mask=0x3f, flags=0, OS=0x40004, fileType=1, subtype=0, date=(0, 0)),
+        kids=[StringFileInfo([StringTable("040904B0", [
+            StringStruct("FileDescription", "MediaForge"),
+            StringStruct("FileVersion", version),
+            StringStruct("ProductName", "MediaForge"),
+            StringStruct("ProductVersion", version),
+            StringStruct("OriginalFilename", "MediaForge.exe")])]),
+            VarFileInfo([VarStruct("Translation", [1033, 1200])])])
 from importlib.metadata import distribution
 
 license_data = [('LICENSE', 'licenses'), ('THIRD_PARTY_NOTICES.md', 'licenses'), ('README.md', '.')]
@@ -33,5 +49,5 @@ if sys.platform == 'win32':
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='MediaForge', debug=False,
           bootloader_ignore_signals=False, strip=False, upx=False, console=False,
-          disable_windowed_traceback=False, icon='mediaforge/resources/mediaforge.ico')
+          disable_windowed_traceback=False, version=win_version, icon='mediaforge/resources/mediaforge.ico')
 coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name='MediaForge')

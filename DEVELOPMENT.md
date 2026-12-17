@@ -28,7 +28,9 @@ tests/                      单测、真实引擎转换及UI联调
 
 JobManager 使用最多 3 个 worker，默认调度 1 项。UI 通过 Qt Signal 转发后台事件。图片、PDF、文档工作委托独立进程，事件记录在任务临时目录，兼容无控制台的 PyInstaller 产物。取消通过进程树终止实现；输出提交边界之后的取消按完成处理，以保证结果完整。原生库不共享线程访问。
 
-历史是完成快照；运行队列在内存中。未来可增加重启恢复，但不得将崩溃中断任务自动标为成功。任务移除不删除输出和历史。
+SQLite 的 pending 表在任务提交时写入，记录进程号与启动时间。任务结束时在同一事务中写入 jobs 并删除 pending 记录。正常退出释放未完成任务，异常退出后根据原进程是否存活认领。恢复时清除覆盖授权，等待用户手动重新开始。提交新批次或重试只启动相应任务，避免隐式启动恢复的任务。任务移除不删除输出和历史。
+
+主窗口每 75 毫秒合并有变化的任务 ID，只更新相应行。新增或移除任务时统一刷新。音视频预检复用带文件大小与修改时间的探测结果，真正执行前仍由转换器检查。
 
 ## 已知设计边界
 
@@ -42,7 +44,7 @@ JobManager 使用最多 3 个 worker，默认调度 1 项。UI 通过 Qt Signal 
 
 ## Windows 完整便携构建
 
-`build-portable.ps1` 调用 `scripts/package_portable.py`，在 `release` 中独立构建，不覆盖原 `dist`。它复制外部引擎及许可证，将 LibreOffice 安装介质中 x64 VC 运行库放到程序同目录，排除 MSI 和下载缓存，验证真实转换后生成 ZIP 与 SHA256。
+`build-portable.ps1` 调用 `scripts/package_portable.py`，从 `mediaforge/__init__.py` 读取版本号，在 `release/v<版本号>` 中独立构建，不覆盖原 `dist`。它复制外部引擎及许可证，将 LibreOffice 安装介质中 x64 VC 运行库放到程序同目录，排除 MSI 和下载缓存，验证真实转换后生成 ZIP 与 SHA256。
 
 `scripts/verify_package.py --portable --executable <EXE> --area <测试目录>` 使用空工具配置、仅含 System32 的 PATH、不同工作目录，验证 EXE 自动检测工具。`scripts/verify_portable_archive.py` 进一步检查 ZIP CRC、解压到另一个中文及空格目录，再执行上述验证。测试不会调用 VBS，不会修改用户设置；检查用设置存放在测试目录。
 

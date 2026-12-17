@@ -6,7 +6,7 @@ from PIL import Image
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMessageBox
 
-from mediaforge.core.models import JobStatus
+from mediaforge.core.models import Job, JobStatus
 from mediaforge.services.settings import Settings
 from mediaforge.services.tools import TOOL_META, ToolInfo, ToolRegistry
 from mediaforge.ui.i18n import NAV
@@ -112,3 +112,42 @@ def test_pdf_mode_notice_and_global_timeout_saved(window):
     assert "白色" in page.notice.text()
     settings = window.pages["settings"]; settings.timeout.setValue(900); settings.save()
     assert Settings.load().timeout == 900
+
+
+def test_incremental_updates_keep_selection_and_deferred_jobs(window, qtbot, tmp_path, monkeypatch):
+    page = window.conversion_pages["image"]
+    tasks = window.pages["tasks"]
+    history = window.pages["history"]
+    src = tmp_path / "小图.png"
+    missing = tmp_path / "待修复.png"
+    Image.new("RGB", (18, 10)).save(src)
+    page.add_files([src])
+    qtbot.waitUntil(lambda: not page.pending_inspections)
+    assert not page.file_table.item(0, 0).icon().isNull()
+    deferred = Job("image", [src], "png", tmp_path)
+    page.submit_jobs([deferred], False)
+    tasks.table.selectRow(0)
+    assert tasks.selected()[0]["id"] == deferred.id
+    bar = tasks.table.cellWidget(0, 3)
+    page.submit_jobs([Job("image", [missing], "jpeg", tmp_path)], True)
+    qtbot.waitUntil(lambda: tasks.retry_all.isEnabled(), timeout=10000)
+    assert tasks.records[0]["status"] == "pending"
+    Image.new("RGB", (18, 10)).save(missing)
+    tasks.retry_all.click()
+    qtbot.waitUntil(lambda: tasks.counts["completed"] == 1, timeout=15000)
+    assert not tasks.retry_all.isEnabled()
+    assert tasks.selected()[0]["id"] == deferred.id
+    assert tasks.records[0]["status"] == "pending"
+    tasks.cancel.click()
+    qtbot.waitUntil(lambda: tasks.counts["cancelled"] == 1)
+    assert tasks.table.cellWidget(0, 3) is bar
+    assert tasks.overall.value() == tasks.overall.maximum()
+    window.navigate("history")
+    history.search.setText("待修复")
+    history.status.setCurrentIndex(history.status.findData("completed"))
+    assert len(history.records) == 1
+    result = Path(history.records[0]["output_paths"][0])
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+    history.clear_history()
+    assert not history.records and result.is_file()
+    assert len(tasks.records) == 3

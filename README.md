@@ -23,7 +23,7 @@
 </div>
 
 > [!IMPORTANT]
-> **v0.1.0 · 第一阶段基础版。** 已实现真实转换，面向 Windows 11，并保持 Linux 可移植结构。文件始终在本机处理，不上传、不发送遥测，也不包含云端转换接口。
+> **v0.2.0** 支持批量预检、未完成任务恢复和转换历史筛选，面向 Windows 11，并保持 Linux 可移植结构。文件始终在本机处理，不上传、不发送遥测，也不包含云端转换接口。
 >
 > 仓库目前仅发布源码、测试与构建脚本，**尚未上传 GitHub Release 或便携程序包**。文中 `dist`、`release`、`.tools` 和测试产物路径均为本地构建 / 验证目录，不包含在仓库中。
 
@@ -38,7 +38,7 @@
 </p>
 
 <p align="center">
-  <sub>首页 · 自动适配系统深浅色主题 · <a href="docs/screenshots/home-dark.png">深色原图</a> / <a href="docs/screenshots/home-light.png">浅色原图</a></sub>
+  <sub>0.1.0 首页预览 · 自动适配系统深浅色主题 · <a href="docs/screenshots/home-dark.png">深色原图</a> / <a href="docs/screenshots/home-light.png">浅色原图</a></sub>
 </p>
 
 ## 为什么是 MediaForge
@@ -92,7 +92,7 @@ python -m venv .venv
 .\build-portable.ps1
 ```
 
-生成 `release/MediaForge-0.1.0-windows-x64-portable.zip`。解压整个压缩包，打开 `MediaForge` 文件夹，双击 **MediaForge.exe**；无需 Python、VBS 启动器、引擎安装或系统环境变量配置。
+生成 `release/MediaForge-0.2.0-windows-x64-portable.zip`。解压整个压缩包，打开 `MediaForge` 文件夹，双击 **MediaForge.exe**；无需 Python、VBS 启动器、引擎安装或系统环境变量配置。
 
 便携版把 FFmpeg / FFprobe 和 LibreOffice 放在 EXE 同目录的 `.tools` 中，并附带运行库；移动整个文件夹后仍会自动检测。必须保留 `_internal` 和 `.tools`，不能只发送 EXE。设置与历史仍保存在当前用户的 LocalAppData，不会改为随包保存。曾手动指定的工具路径优先于自动检测；旧路径失效时可在设置中清空后重新检测。
 
@@ -115,10 +115,12 @@ Linux 运行需要图形会话。当前交付在 Windows 实测，尚未声称�
 1. 从侧栏选择视频、音频、图片、文档或 PDF 工具。
 2. 添加文件、选择文件夹，或拖放文件到窗口；文件信息在后台读取。
 3. 选择输出格式、输出目录和转换参数。可为单个文件单独设置参数。
-4. 加入任务队列并开始。队列支持取消、重试、移除、打开输出目录和查看日志。
-5. 在“设置”配置工具路径、目录、主题、默认参数、并发数和重名策略。
+4. 点击“开始转换”处理本次添加的文件，或先“加入队列”，再到转换任务页点击“开始队列”运行全部待处理任务。任务页支持取消、重试、批量重试失败项、移除、打开输出目录和查看日志。
+5. 双击音视频文件可从已读取的音轨列表中选轨。可用的编码与预设随目标格式变化。提交前会逐个检查，若有不兼容文件，调整后再提交整批。
+6. 在转换历史中搜索文件名、路径或目标格式，可按状态和类别筛选。选中已完成的任务可查看体积变化。清空历史会重置首页统计，保留输出文件、日志及待处理任务。
+7. 在“设置”配置工具路径、目录、主题、默认参数、并发数和重名策略。
 
-默认并发 1，最多 3。只有真实的引擎时间戳、已处理帧或页面才产生百分比；LibreOffice 无百分比接口，显示正在处理。100% 表示输出验证和保存完成。第一版不提供暂停；取消后可重试。
+默认并发 1，最多 3。只有真实的引擎时间戳、已处理帧或页面才产生百分比；LibreOffice 无百分比接口，显示正在处理。100% 表示输出验证和保存完成。当前版本支持取消后重试，暂不支持暂停。
 
 ## 外部工具
 
@@ -139,7 +141,7 @@ Linux 运行需要图形会话。当前交付在 Windows 实测，尚未声称�
 - **独立暂存，验证后发布**：每项任务使用独立暂存目录，确认文件存在、非空并完成相应格式验证后才发布。多输出发布失败会回滚；覆盖模式会保存原输出备份。
 - **进程隔离**：图片、PDF、文档在独立工作进程处理；取消和超时会终止进程树。FFmpeg 使用实际进度协议和可终止进程。避免 PyMuPDF 在共享进程内并发访问。
 - **临时文件与磁盘**：每项任务结束清理其创建的临时目录；被系统占用时保留并提示，不扫描删除用户目录。崩溃遗留的 `mf-<任务ID>-*` 目录可在确认无任务运行后人工清理。输出盘和临时盘会做空间预检，磁盘写满、权限错误和文件损坏会显示失败原因。
-- **日志与数据目录**：本地任务日志可能包含文件路径和引擎错误，但不会主动记录文档正文，也不会上传日志。设置和历史默认保存在 `%LOCALAPPDATA%\MediaForge`（Linux 为 `~/.local/share/MediaForge`）；可用 `MEDIAFORGE_DATA_DIR` 隔离测试数据。历史使用 SQLite，任务队列重启后不会自动恢复执行。
+- **日志与数据目录**：本地任务日志可能包含文件路径和引擎错误，但不会主动记录文档正文，也不会上传日志。设置和历史默认保存在 `%LOCALAPPDATA%\MediaForge`（Linux 为 `~/.local/share/MediaForge`）；可用 `MEDIAFORGE_DATA_DIR` 隔离测试数据。SQLite 保存历史和未完成的任务。重新打开时，未完成任务会回到待处理状态，手动点击“开始队列”后从头转换。已取消或移除的任务不会恢复。恢复任务遇到重名时自动改名，重试也不会沿用旧的覆盖授权。即使确认覆盖，队列中的所有输入文件仍受保护。
 - **外部程序调用**：所有外部程序仅由 `engines.process` 以参数数组、`shell=False` 执行。LibreOffice 使用独立用户配置、最高宏安全设置与禁用加载时更新；请仅处理可信来源文档。FFmpeg 限制本地 file/pipe 协议。
 
 ## 明确限制
@@ -164,14 +166,14 @@ Linux 运行需要图形会话。当前交付在 Windows 实测，尚未声称�
 
 Windows 产物为 `dist\MediaForge\MediaForge.exe`，需分发整个同名目录。构建不捆绑 FFmpeg、LibreOffice 或 ImageMagick。Windows 可执行程序需在 Windows 构建；Linux 使用对应系统构建。
 
-`build-portable.ps1` 另行创建 `release/MediaForge` 和完整便携 ZIP，包含 FFmpeg / FFprobe、LibreOffice 及其运行库，自动执行打包程序的 6 条真实转换验证，并生成 ZIP 的 SHA256 校验文件。为避免覆盖正在使用的发布文件，重新构建前需先把现有发布目录及 ZIP 移走。普通 `dist` 产物与 `release` 完整版相互独立。
+`build-portable.ps1` 另行创建 `release/v0.2.0/MediaForge` 和完整便携 ZIP，包含 FFmpeg / FFprobe、LibreOffice 及其运行库，自动执行打包程序的 6 条真实转换验证，并生成 ZIP 的 SHA256 校验文件。构建不同版本可并存。再次构建同一版本前，请移走该版本的程序目录、ZIP 和校验文件。普通 `dist` 产物与 `release` 完整版相互独立。
 
-自动化样例全在临时目录生成，不读取个人文件。实际验证范围与环境记录见 [TEST_REPORT.md](TEST_REPORT.md)，开发结构和扩展方式见 [DEVELOPMENT.md](DEVELOPMENT.md)。
+自动化样例全在临时目录生成，不读取个人文件。便携包的构建验证记录见包内 `PORTABLE_TEST_REPORT.txt`，源码仓库中的 `TEST_REPORT.md` 为旧版测试记录。开发结构和扩展方式见 [DEVELOPMENT.md](DEVELOPMENT.md)。
 
 ## 项目文档
 
 - [开发结构与扩展方式](DEVELOPMENT.md)
-- [测试报告](TEST_REPORT.md)
+- [0.1.0 测试报告](TEST_REPORT.md)
 - [第三方许可证](THIRD_PARTY_NOTICES.md)
 - [工具来源与版本](TOOLS_PROVENANCE.md)
 

@@ -36,9 +36,21 @@ class JobManager:
         self._active: set[str] = set()
         self._callbacks = []
         self._executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="MediaForge")
-        self._started = False
+        self._runnable: set[str] = set()
         self._closed = False
         self.history = HistoryStore(settings)
+        self._sources = set()
+        self._published = set()
+        self._saving = set()
+        self._resume = set()
+        for job in self.history.recover():
+            self._register(job)
+        self.restored_count = len(self._jobs)
+
+    def _register(self, job):
+        self._jobs[job.id] = job
+        self._cancel[job.id] = threading.Event()
+        self._sources.update(job.inputs)
 
     def subscribe(self, callback):
         self._callbacks.append(callback)
@@ -56,39 +68,60 @@ class JobManager:
         with self._lock:
             return copy.deepcopy(list(self._jobs.values()))
 
+    def snapshots(self, ids):
+        with self._lock:
+            return [copy.deepcopy(self._jobs[key]) for key in ids if key in self._jobs]
+
     @property
     def active_count(self) -> int:
         with self._lock:
             return len(self._active)
 
     def add(self, job: Job) -> Job:
+        self.add_many([job])
+        return job
+
+    def add_many(self, jobs):
+        batch = list(jobs)
+        if not batch:
+            return
         with self._lock:
             if self._closed:
                 raise ConversionError("任务管理器已关闭。")
-            if job.id in self._jobs:
+            ids = {job.id for job in batch}
+            if len(ids) != len(batch) or ids.intersection(self._jobs):
                 raise ConversionError("任务 ID 已存在。")
-            if job.status != JobStatus.PENDING:
+            if any(job.status != JobStatus.PENDING for job in batch):
                 raise ConversionError("只能添加待处理任务。")
-            self._jobs[job.id] = copy.deepcopy(job)
-            self._cancel[job.id] = threading.Event()
-        self._emit(job)
-        return job
+            if any(p in self._saving for job in batch for p in job.inputs):
+                raise ConversionError("输入文件正在被其他任务保存，请稍后重新添加。")
+            owned = copy.deepcopy(batch)
+            for job in owned:
+                job.params.setdefault("overwrite", self.settings.overwrite)
+            self.history.enqueue(owned)
+            for job in owned:
+                self._register(job)
+        for job in owned:
+            self._emit(job)
 
-    def start(self) -> None:
+    def start(self, ids=None) -> None:
         with self._lock:
             if self._closed:
                 return
-            self._started = True
+            selected = self._jobs.keys() if ids is None else ids
+            self._runnable.update(key for key in selected if key in self._jobs
+                                  and self._jobs[key].status == JobStatus.PENDING)
             self._schedule()
 
     def _schedule(self):
-        if self._closed or not self._started:
+        if self._closed or not self._runnable:
             return
         limit = max(1, min(3, int(self.settings.concurrency)))
         for job in self._jobs.values():
             if len(self._active) >= limit:
                 break
-            if job.status == JobStatus.PENDING and job.id not in self._active:
+            if job.status == JobStatus.PENDING and job.id in self._runnable:
+                self._runnable.discard(job.id)
                 self._active.add(job.id)
                 # Transition before scheduling so removal/cancel cannot race a queued worker.
                 job.transition(JobStatus.RUNNING)
@@ -96,8 +129,6 @@ class JobManager:
                 job.message = "正在检查文件与转换工具"
                 self._emit(job)
                 self._executor.submit(self._execute, job)
-        if not self._active:
-            self._started = False
 
     def cancel(self, job_id: str) -> None:
         with self._lock:
@@ -106,6 +137,7 @@ class JobManager:
                 return
             self._cancel[job_id].set()
             if job.status == JobStatus.PENDING:
+                self._runnable.discard(job_id)
                 job.transition(JobStatus.CANCELLED)
                 job.message = "任务已取消"
                 self._record(job)
@@ -114,20 +146,37 @@ class JobManager:
             self._emit(job)
 
     def retry(self, job_id: str) -> Job:
+        return self.retry_many([job_id])[0]
+
+    def retry_many(self, ids):
+        batch = []
         with self._lock:
-            previous = self._jobs[job_id]
-            if previous.status not in {JobStatus.FAILED, JobStatus.CANCELLED, JobStatus.SKIPPED}:
-                raise ConversionError("只有失败、取消或跳过的任务可以重试。")
-            job = Job(previous.category, list(previous.inputs), previous.target_format,
-                      previous.output_dir, copy.deepcopy(previous.params))
-        return self.add(job)
+            for key in ids:
+                previous = self._jobs[key]
+                if previous.status not in {JobStatus.FAILED, JobStatus.CANCELLED, JobStatus.SKIPPED}:
+                    raise ConversionError("只有失败、取消或跳过的任务可以重试。")
+                params = copy.deepcopy(previous.params)
+                if params.get("overwrite") == "overwrite":
+                    params.pop("overwrite_confirmed", None)
+                    params["overwrite"] = "rename"
+                batch.append(Job(previous.category, list(previous.inputs), previous.target_format,
+                                 previous.output_dir, params))
+        self.add_many(batch)
+        return batch
 
     def remove(self, job_id: str) -> None:
+        self.remove_many([job_id])
+
+    def remove_many(self, ids):
+        ids = set(ids)
         with self._lock:
-            if job_id in self._active:
+            if ids.intersection(self._active):
                 raise ConversionError("请先取消任务，等待进程停止后再移除。")
-            self._jobs.pop(job_id, None)
-            self._cancel.pop(job_id, None)
+            self.history.discard(ids)
+            for job_id in ids:
+                self._runnable.discard(job_id)
+                self._jobs.pop(job_id, None)
+                self._cancel.pop(job_id, None)
 
     def _record(self, job):
         try:
@@ -157,6 +206,7 @@ class JobManager:
             check_writable(root)
             check_writable(job.output_dir)
             total_size = sum(p.stat().st_size for p in job.inputs)
+            job.input_bytes = total_size
             minimum = min(total_size, 16 * 1024 * 1024) + 1024 * 1024
             check_space(root, minimum)
             check_space(job.output_dir, minimum)
@@ -235,7 +285,10 @@ class JobManager:
             with self._lock:
                 job.transition(status)
                 self._active.discard(job.id)
-                self._record(job)
+                if job.id in self._resume and status == JobStatus.CANCELLED:
+                    self.history.release([job.id])
+                else:
+                    self._record(job)
                 self._emit(job)
                 self._schedule()
 
@@ -247,12 +300,19 @@ class JobManager:
             raise ConversionError("覆盖现有输出需要明确确认。请选择自动改名，或在界面中确认覆盖。")
         with self._commit_lock:
             targets = []
-            reserved = set()
+            with self._lock:
+                protected = self._sources.union(job.inputs)
+            reserved = self._published.copy() if policy == "overwrite" else set()
             for path in files:
-                target = resolve_output(job.output_dir, path.name, policy, protected=job.inputs, reserved=reserved)
+                target = resolve_output(job.output_dir, path.name, policy, protected=protected, reserved=reserved)
                 reserved.add(target)
                 targets.append(target)
-            check_space(job.output_dir, sum(p.stat().st_size for p in files) + 1024 * 1024)
+            size = sum(p.stat().st_size for p in files)
+            check_space(job.output_dir, size + 1024 * 1024)
+            with self._lock:
+                if self._sources.intersection(targets):
+                    raise ConversionError("输出与新加入的源文件冲突，请重试。")
+                self._saving.update(targets)
             staged, backups, committed = [], [], []
             try:
                 for source, target in zip(files, targets):
@@ -264,7 +324,7 @@ class JobManager:
                 # after this boundary results in a completed job with complete outputs.
                 for stage, target in zip(staged, targets):
                     if target.exists():
-                        if policy != "overwrite" or target.resolve() in {p.resolve() for p in job.inputs}:
+                        if policy != "overwrite" or target.resolve() in protected or target.is_symlink() or not target.is_file():
                             raise ConversionError("保存期间输出路径发生冲突，请重试。")
                         backup = target.parent / f".mediaforge-{uuid4().hex}.backup"
                         target.replace(backup)
@@ -292,6 +352,8 @@ class JobManager:
                             continue
                     committed.append(target)
                 job.output_paths = targets
+                job.output_bytes = size
+                self._published.update(targets)
             except Exception:
                 for target in reversed(committed):
                     target.unlink(missing_ok=True)
@@ -299,6 +361,8 @@ class JobManager:
                     backup.replace(target)
                 raise
             finally:
+                with self._lock:
+                    self._saving.difference_update(targets)
                 for path in staged:
                     path.unlink(missing_ok=True)
             for backup, _ in backups:
@@ -310,6 +374,9 @@ class JobManager:
     def shutdown(self, wait=False):
         with self._lock:
             self._closed = True
-            for job_id in tuple(self._jobs):
-                self.cancel(job_id)
+            self.history.release([j.id for j in self._jobs.values() if j.status == JobStatus.PENDING])
+            for job_id in tuple(self._active):
+                if not self._cancel[job_id].is_set():
+                    self._resume.add(job_id)
+                    self.cancel(job_id)
         self._executor.shutdown(wait=wait, cancel_futures=False)
